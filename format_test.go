@@ -5,6 +5,7 @@
 package girc
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"unicode/utf8"
@@ -64,6 +65,70 @@ var testsFormat = []struct {
 	{name: "just bg", test: "{,yellow}test{c}", want: "test\x03"},
 	{name: "just red", test: "{red}test", want: "\x0304test"},
 	{name: "just cyan", test: "{cyan}test", want: "\x0311test"},
+}
+
+func TestSplitMessage(t *testing.T) {
+	const width = 40
+
+	// Leaves exactly enough room for a space and a 4 character word.
+	line := strings.Repeat("a", width-6)
+
+	tests := []struct {
+		name  string
+		input string
+		width int
+		want  []string
+	}{
+		{name: "fits", input: "hello world", width: width, want: []string{"hello world"}},
+		{name: "word at boundary", input: line + " hello", width: width, want: []string{line, "hello"}},
+		// None of these are valid URLs, which used to cause a panic.
+		{name: "percentage at boundary", input: line + " 12.5%", width: width, want: []string{line, "12.5%"}},
+		{name: "time at boundary", input: line + " 1:30, b", width: width, want: []string{line, "1:30, b"}},
+		{name: "control code at boundary", input: line + " \x0fabcd", width: width, want: []string{line, "\x0fabcd"}},
+		{name: "word one longer than boundary", input: line + " 12.55%", width: width, want: []string{line, "12.55%"}},
+		{
+			name:  "multi-byte word longer than a line",
+			input: strings.Repeat("é", 50),
+			width: width,
+			want:  []string{strings.Repeat("é", 39), strings.Repeat("é", 11)},
+		},
+		{name: "too narrow", input: "hello world, hello", width: 0, want: []string{"hello world, hello"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := splitMessage(tt.input, tt.width)
+			if !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("splitMessage(%q, %d) = %q, want %q", tt.input, tt.width, got, tt.want)
+			}
+		})
+	}
+}
+
+// TestSplitMessageBoundaries places words of each length at every position around
+// the end of a line, including at widths which are too narrow to split.
+func TestSplitMessageBoundaries(t *testing.T) {
+	prefixes := []string{"", "\x02", "\x0304,08", "\x02\x1d\x1f\x16\x01\x0304,08"}
+
+	for _, width := range []int{-1, 0, 1, minSplitWidth - 1, minSplitWidth, minSplitWidth + 1, 32, 40} {
+		for lead := 0; lead <= width+1; lead++ {
+			for length := 1; length <= width+2; length++ {
+				for _, prefix := range prefixes {
+					for _, char := range []string{"%", "é"} {
+						input := strings.Repeat("a", lead) + " " + prefix + strings.Repeat(char, length) + " b"
+						for _, s := range splitMessage(input, width) {
+							if width >= minSplitWidth && utf8.RuneCountInString(s) > width {
+								t.Fatalf("splitMessage(%q, %d) returned %q, which is too long", input, width, s)
+							}
+							if strings.Contains(s, "?") {
+								t.Fatalf("splitMessage(%q, %d) returned %q, which has a broken character", input, width, s)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
 }
 
 func FuzzSplit(f *testing.F) {

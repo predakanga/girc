@@ -7,7 +7,6 @@ package girc
 import (
 	"bytes"
 	"fmt"
-	"net/url"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -17,6 +16,11 @@ const (
 	fmtOpenChar        = '{'
 	fmtCloseChar       = '}'
 	maxWordSplitLength = 30
+
+	// minSplitWidth is the narrowest width that splitMessage will split to. It must
+	// be larger than the formatting codes which are repeated at the start of each
+	// line (up to 12 characters), otherwise there would be no room left for text.
+	minSplitWidth = 16
 )
 
 var (
@@ -373,6 +377,18 @@ func sliceInsert(input []string, i int, v ...string) []string {
 	return output
 }
 
+// cutRunes splits s after its first n runes. If s has fewer than n runes, all of
+// it is returned in head.
+func cutRunes(s string, n int) (head, tail string) {
+	for i := range s {
+		if n <= 0 {
+			return s[:i], s[i:]
+		}
+		n--
+	}
+	return s, ""
+}
+
 // splitMessage is a text splitter that takes into consideration a few things:
 //   - Ensuring the returned text is no longer than maxWidth.
 //   - Attempting to split at the closest word boundary, while still staying inside
@@ -381,8 +397,14 @@ func sliceInsert(input []string, i int, v ...string) []string {
 //     that are above maxWordSplitLength characters, split the word into chunks to fit the
 //
 // maximum width.
+//
+// If maxWidth is less than minSplitWidth, the text is returned without being split.
 func splitMessage(input string, maxWidth int) (output []string) { //nolint:gocognit
 	input = strings.ToValidUTF8(input, "?")
+
+	if maxWidth < minSplitWidth {
+		return []string{input}
+	}
 
 	words := strings.FieldsFunc(strings.TrimSpace(input), func(r rune) bool {
 		switch r { // Same as unicode.IsSpace, but without ctrl/lf.
@@ -477,13 +499,10 @@ func splitMessage(input string, maxWidth int) (output []string) { //nolint:gocog
 			continue
 		}
 
-		// If the word can fit on a line by itself, check if it's a url. If it is,
-		// put it on it's own line.
+		// If the word can fit on a line by itself, move it there in one piece.
 		if utf8.RuneCountInString(word+strings.Join(codes, "")+lastColor) < maxWidth {
-			if _, err := url.Parse(word); err == nil {
-				output = append(output, strings.Join(codes, "")+lastColor+word)
-				continue
-			}
+			output = append(output, strings.Join(codes, "")+lastColor+word)
+			continue
 		}
 
 		// Check to see if we can split by misc symbols, but must be at least a few
@@ -506,16 +525,18 @@ func splitMessage(input string, maxWidth int) (output []string) { //nolint:gocog
 			if output[len(output)-1] != "" {
 				output[len(output)-1] += " "
 			}
-			output[len(output)-1] += word[0:left]
-			word = word[left:]
+			head, tail := cutRunes(word, left)
+			output[len(output)-1] += head
+			word = tail
 			goto checkappend
 		}
 
 		left := maxWidth - utf8.RuneCountInString(output[len(output)-1])
-		output[len(output)-1] += word[0:left]
+		head, tail := cutRunes(word, left)
+		output[len(output)-1] += head
 
 		output = append(output, strings.Join(codes, "")+lastColor)
-		word = word[left:]
+		word = tail
 		goto checkappend
 	}
 
